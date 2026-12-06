@@ -1,0 +1,73 @@
+name: ios-ipa
+
+# Unsigned device build (iphoneos) packaged as an .ipa, to be signed and sideloaded
+# later (Sideloadly, AltStore) with the user's own Apple ID.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: Unsigned iOS device .ipa
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Show the Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Pairing and proxy unit tests (no Xcode needed)
+        run: swift test --package-path ios/PhoneBox/PhoneBoxKit
+
+      - name: Generate the Xcode project
+        working-directory: ios/PhoneBox
+        run: xcodegen generate
+
+      - name: Build the device app (unsigned)
+        working-directory: ios/PhoneBox
+        run: |
+          xcodebuild \
+            -project PhoneBox.xcodeproj \
+            -scheme PhoneBox \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Check the bundle (panel assets, shim, iPhone + iPad)
+        working-directory: ios/PhoneBox
+        run: |
+          set -eu
+          app="build/Build/Products/Release-iphoneos/PhoneBox.app"
+          test -f "$app/Info.plist"
+          test -f "$app/PanelShim.js"
+          test -f "$app/www/index.html"
+          test -f "$app/www/main.js"
+          test -f "$app/www/widgets/basic.js"
+          test -f "$app/www/style.css"
+          plutil -extract UIDeviceFamily json -o - "$app/Info.plist" | tee /dev/stderr | grep -q '1,2'
+          lipo -info "$app/PhoneBox" | grep -q arm64
+
+      - name: Package the unsigned .ipa
+        working-directory: ios/PhoneBox/build
+        run: |
+          set -eu
+          rm -rf Payload PhoneBox-unsigned.ipa
+          mkdir Payload
+          cp -R Build/Products/Release-iphoneos/PhoneBox.app Payload/
+          zip -qry PhoneBox-unsigned.ipa Payload
+          unzip -l PhoneBox-unsigned.ipa | grep -q 'Payload/PhoneBox.app/www/index.html'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phonebox-ios-unsigned-ipa
+          path: ios/PhoneBox/build/PhoneBox-unsigned.ipa
+          if-no-files-found: error
